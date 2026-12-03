@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// SmartSpin2k brand colors — single source of truth.
 /// Change these values to restyle the entire app.
