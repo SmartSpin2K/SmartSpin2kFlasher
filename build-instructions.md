@@ -2,7 +2,7 @@
 
 ## Prerequisites
 
-1. Install [Flutter](https://docs.flutter.dev/get-started/install) (stable channel)
+1. Install [Flutter](https://docs.flutter.dev/get-started/install) 3.50.1 (stable), matching CI
 2. Install `esptool`: `pip install esptool`
 
 ## Windows
