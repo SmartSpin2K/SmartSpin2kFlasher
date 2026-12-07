@@ -165,7 +165,7 @@ class _MainScreenState extends State<MainScreen> {
 
   Future<void> _browseFirmware() async {
     try {
-      final result = await FilePicker.platform.pickFiles(
+      final result = await FilePicker.pickFiles(
         dialogTitle: 'Select Factory Firmware Binary',
         type: FileType.custom,
         allowedExtensions: const ['bin'],
@@ -380,7 +380,7 @@ class _MainScreenState extends State<MainScreen> {
   }
 
   Future<void> _recordSerialLogs() async {
-    final path = await FilePicker.platform.saveFile(
+    final path = await FilePicker.saveFile(
       dialogTitle: 'Save Serial Logs',
       fileName: 'smartspin2k-serial.log',
       type: FileType.custom,

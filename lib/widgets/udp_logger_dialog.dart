@@ -81,7 +81,7 @@ class _UdpLoggerDialogState extends State<UdpLoggerDialog> {
       return;
     }
 
-    final path = await FilePicker.platform.saveFile(
+    final path = await FilePicker.saveFile(
       dialogTitle: 'Save UDP Logs',
       fileName: 'smartspin2k-udp.log',
       type: FileType.custom,
