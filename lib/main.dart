@@ -191,94 +191,59 @@ class _MainScreenState extends State<MainScreen> {
       return;
     }
 
-    setState(_clearFlashResult);
+    final port = _selectedPort!;
+    final fromGithub = _firmwareSource == 'github';
+    final release = _selectedRelease;
+    final localPath = _localFirmwarePath;
+    Directory? staging;
+    setState(() {
+      _clearFlashResult();
+      _isFlashing = true;
+    });
 
-    // Stop serial logger if it's using the port
-    if (_isShowingLogs) {
-      await _stopLogs(showMessage: false);
-      _log('Stopped log viewer to free serial port.\n');
-    }
-
-    SmartSpin2kChip chip;
-    String factoryFirmwarePath;
-    String? littlefsPath;
-    int? littlefsAddress;
-
-    setState(() => _isFlashing = true);
-    _consoleKey.currentState?.clear();
     try {
+      if (_isShowingLogs) await _stopLogs(showMessage: false);
+      _consoleKey.currentState?.clear();
       _log('Detecting connected board...\n');
-      chip = await EsptoolService.detectChip(
-        port: _selectedPort!,
-        onOutput: _log,
-      );
+      final chip = await EsptoolService.detectChip(port: port, onOutput: _log);
       _log('Detected ${chip.displayName}.\n');
-    } catch (e) {
-      _log('\nError: $e\n');
-      setState(() => _isFlashing = false);
-      return;
-    }
 
-    if (_firmwareSource == 'github') {
-      if (_selectedRelease == null) {
-        _log('Error: No release selected\n');
-        setState(() => _isFlashing = false);
-        return;
-      }
-      final imageSet = FirmwareService.factoryImageSetFor(chip);
-      try {
+      String factoryFirmwarePath;
+      String? littlefsPath;
+      int? littlefsAddress;
+      if (fromGithub) {
+        if (release == null) throw StateError('No release selected.');
         _log(
-          'Downloading ${chip.displayName} factory firmware from release ${_selectedRelease!.tag}...\n',
+          'Downloading ${chip.displayName} firmware from release ${release.tag}...\n',
         );
-        final factoryData = await FirmwareService.extractFileFromReleaseTag(
-          _selectedRelease!.tag,
-          imageSet.factoryFilename,
+        final images = await FirmwareService.loadReleaseImages(
+          release,
+          chip,
           onLog: _log,
         );
-        factoryFirmwarePath = await FirmwareService.saveTempFile(
-          factoryData,
-          imageSet.factoryFilename,
-        );
-        final littlefsData = await FirmwareService.extractFileFromReleaseTag(
-          _selectedRelease!.tag,
-          imageSet.littlefsFilename,
-          onLog: _log,
-        );
-        littlefsPath = await FirmwareService.saveTempFile(
-          littlefsData,
-          imageSet.littlefsFilename,
-        );
-        littlefsAddress = imageSet.littlefsAddress;
-      } catch (e) {
-        _log('\nError: $e\n');
-        setState(() => _isFlashing = false);
-        return;
+        final names = FirmwareService.factoryImageSetFor(chip);
+        staging = await Directory.systemTemp.createTemp('ss2k_');
+        factoryFirmwarePath = p.join(staging.path, names.factoryFilename);
+        await File(factoryFirmwarePath).writeAsBytes(images.factory);
+        final littlefs = images.littlefs;
+        if (littlefs != null) {
+          littlefsPath = p.join(staging.path, names.littlefsFilename);
+          await File(littlefsPath).writeAsBytes(littlefs);
+          littlefsAddress = names.littlefsAddress;
+        }
+      } else {
+        if (localPath == null || localPath.isEmpty) {
+          throw StateError('No firmware file selected.');
+        }
+        if (!p.basename(localPath).toLowerCase().contains('factory')) {
+          throw const FormatException(
+            'Local flashing requires a factory firmware file (for example, firmware.factory.bin).',
+          );
+        }
+        factoryFirmwarePath = localPath;
       }
-    } else {
-      if (_localFirmwarePath == null || _localFirmwarePath!.isEmpty) {
-        _log('Error: No firmware file selected\n');
-        setState(() => _isFlashing = false);
-        return;
-      }
-      if (!File(_localFirmwarePath!).existsSync()) {
-        _log('Error: Firmware file not found: $_localFirmwarePath\n');
-        setState(() => _isFlashing = false);
-        return;
-      }
-      if (!p.basename(_localFirmwarePath!).toLowerCase().contains('factory')) {
-        _log(
-          'Error: Local flashing requires a factory firmware file '
-          '(for example, firmware.factory.bin).\n',
-        );
-        setState(() => _isFlashing = false);
-        return;
-      }
-      factoryFirmwarePath = _localFirmwarePath!;
-    }
-
-    try {
       await EsptoolService.flashDevice(
-        port: _selectedPort!,
+        port: port,
         chip: chip,
         factoryFirmwarePath: factoryFirmwarePath,
         littlefsPath: littlefsPath,
@@ -288,9 +253,9 @@ class _MainScreenState extends State<MainScreen> {
 
       _log('\nWaiting for the device to restart...\n');
       _flashedChip = chip.displayName;
-      _flashedFirmware = _firmwareSource == 'github'
-          ? (_selectedRelease?.tag ?? 'the selected release')
-          : p.basename(_localFirmwarePath!);
+      _flashedFirmware = fromGithub
+          ? release!.tag
+          : p.basename(factoryFirmwarePath);
       final monitor = BootMonitor(
         onStateChanged: (state) {
           if (!mounted) return;
@@ -316,6 +281,13 @@ class _MainScreenState extends State<MainScreen> {
     } catch (e) {
       _log('\nError: $e\n');
     } finally {
+      if (staging != null) {
+        try {
+          await staging.delete(recursive: true);
+        } on FileSystemException catch (e) {
+          _log('Could not clean up temporary firmware files: $e\n');
+        }
+      }
       if (mounted) setState(() => _isFlashing = false);
     }
   }

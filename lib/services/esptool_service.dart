@@ -66,13 +66,19 @@ class EsptoolService {
     String? esptoolPath,
   }) async {
     final esptool = esptoolPath ?? await findEsptool();
-    final parts = esptool.split(' ');
-    final executable = parts.first;
-    final baseArgs = parts.skip(1).toList();
+    // A bundled executable can live under "Program Files/SmartSpin2k Flasher".
+    const moduleArgs = ' -m esptool';
+    final pythonModule = esptool.endsWith(moduleArgs);
+    final executable = pythonModule
+        ? esptool.substring(0, esptool.length - moduleArgs.length)
+        : esptool;
 
     onOutput('Running: $esptool ${args.join(' ')}\n');
 
-    final process = await Process.start(executable, [...baseArgs, ...args]);
+    final process = await Process.start(executable, [
+      if (pythonModule) ...['-m', 'esptool'],
+      ...args,
+    ]);
 
     final stdoutCompleter = Completer<void>();
     final stderrCompleter = Completer<void>();
@@ -128,9 +134,8 @@ class EsptoolService {
 
   /// Flash a complete SmartSpin2k installation in one esptool invocation.
   ///
-  /// Factory images include the bootloader, partitions and application. The
-  /// release keeps LittleFS separate, so it is written alongside the factory
-  /// image to produce a complete clean install.
+  /// Factory images include the bootloader, partitions and application.
+  /// Older releases also supply a separate LittleFS image.
   static Future<void> flashDevice({
     required String port,
     required SmartSpin2kChip chip,
