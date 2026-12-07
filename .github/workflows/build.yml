@@ -112,18 +112,25 @@ jobs:
     - name: Analyze
       run: flutter analyze
 
+    - name: Test Flasher updates
+      run: flutter test test/flasher_update_test.dart
+
     - name: Build
       if: needs.tag-and-release.outputs.new_version == ''
       run: ${{ matrix.build-cmd }}
 
     - name: Build release version
       if: needs.tag-and-release.outputs.new_version != ''
-      run: ${{ matrix.build-cmd }} --build-name=${{ needs.tag-and-release.outputs.new_version }}
+      run: ${{ matrix.build-cmd }} --build-name=${{ needs.tag-and-release.outputs.new_version }} --dart-define=FLASHER_VERSION=${{ needs.tag-and-release.outputs.new_version }}
 
     - name: Package Windows Installer
       if: matrix.os == 'windows-latest'
+      env:
+        APP_VERSION: ${{ needs.tag-and-release.outputs.new_version }}
       run: |
-        $env:APP_VERSION = (Select-String -Path pubspec.yaml -Pattern '^version:\s*(\S+)' | ForEach-Object { $_.Matches[0].Groups[1].Value })
+        if (!$env:APP_VERSION) {
+          $env:APP_VERSION = (Select-String -Path pubspec.yaml -Pattern '^version:\s*(\S+)' | ForEach-Object { $_.Matches[0].Groups[1].Value })
+        }
         iscc /DAPP_VERSION="$env:APP_VERSION" windows\installer.iss
         Compress-Archive -Path "build\windows\x64\runner\Release\*" -DestinationPath "SmartSpin2kFlasher-windows.zip"
 

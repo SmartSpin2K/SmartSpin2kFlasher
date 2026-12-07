@@ -23,6 +23,13 @@ It doesn't have to be installed, just double-click it and it'll start.
 Check the [releases section](https://github.com/SmartSpin2K/SmartSpin2kFlasher/releases)
 for downloads for your platform.
 
+Desktop releases check GitHub at startup and every four hours. When a newer
+Flasher is available, select **Update** in the top bar, then **Update and
+restart**. The Flasher verifies the download and installs it in place. Finish
+any active flash or stop serial logging before updating. On macOS, run the
+Flasher from a writable Applications folder. On Linux, run it from a writable
+extracted bundle.
+
 ### Prerequisites
 
 You need `esptool` installed and available in your PATH:
