@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart' show kReleaseMode;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_libserialport/flutter_libserialport.dart';
 import 'package:package_info_plus/package_info_plus.dart';
@@ -10,13 +11,17 @@ import 'package:path/path.dart' as p;
 import 'models/models.dart';
 import 'services/services.dart';
 import 'theme.dart';
+import 'widgets/flasher_update_button.dart';
 import 'widgets/widgets.dart';
 
 late final String appVersion;
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  appVersion = (await PackageInfo.fromPlatform()).version;
+  const releaseVersion = String.fromEnvironment('FLASHER_VERSION');
+  appVersion = releaseVersion.isEmpty
+      ? (await PackageInfo.fromPlatform()).version
+      : releaseVersion;
   await PreferencesService.init();
   runApp(const SmartSpin2kFlasherApp());
 }
@@ -460,6 +465,11 @@ class _MainScreenState extends State<MainScreen> {
           style: TextStyle(fontWeight: FontWeight.bold, letterSpacing: 0.5),
         ),
         actions: [
+          if (kReleaseMode)
+            FlasherUpdateButton(
+              version: appVersion,
+              deviceBusy: _isFlashing || _isShowingLogs || _awaitingPort,
+            ),
           IconButton(
             icon: Icon(
               SmartSpin2kFlasherApp.of(context).isDark
