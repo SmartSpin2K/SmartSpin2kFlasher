@@ -6,8 +6,10 @@ framework and is designed to make flashing ESPs with SmartSpin2K as simple as po
  * Having pre-built binaries for most operating systems.
  * Detecting whether the connected board is an ESP32 or ESP32-S3 and selecting
    the matching firmware automatically.
- * Installing the release factory image and LittleFS together in one flash
-   operation, without exposing low-level flash options.
+ * Verifying the publisher's signed release manifest and ZIP before flashing
+   the factory image over USB (starting with firmware 26.12.7).
+ * Installing older releases with their matching LittleFS image at the
+   board-specific address.
 
 The GUI is built with [Flutter](https://flutter.dev/) for cross-platform desktop support
 (Windows, macOS, Linux).

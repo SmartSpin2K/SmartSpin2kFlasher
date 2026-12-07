@@ -1,5 +1,4 @@
 import 'dart:convert';
-import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:archive/archive.dart';
@@ -7,18 +6,39 @@ import 'package:http/http.dart' as http;
 
 import '../models/chip_info.dart';
 import 'firmware_http_client.dart';
+import 'firmware_manifest.dart';
 
 /// Represents a SmartSpin2k firmware release from GitHub.
 class FirmwareRelease {
   final String tag;
   final String name;
   final String publishedAt;
+  final bool hasSigningAssets;
 
   const FirmwareRelease({
     required this.tag,
     required this.name,
     required this.publishedAt,
+    this.hasSigningAssets = false,
   });
+
+  String get archiveName => 'SmartSpin2kFirmware-$tag.bin.zip';
+
+  bool get requiresManifest {
+    if (hasSigningAssets) return true;
+    // Signing began with 26.12.7. Missing release assets must not silently
+    // turn an official signed release into an unsigned legacy installation.
+    final date = RegExp(r'^(\d{2})\.(\d{1,2})\.(\d{1,2})$').firstMatch(tag);
+    if (date == null) return false;
+    final year = int.parse(date[1]!);
+    final month = int.parse(date[2]!);
+    final day = int.parse(date[3]!);
+    return !DateTime.utc(
+      2000 + year,
+      month,
+      day,
+    ).isBefore(DateTime.utc(2026, 12, 7));
+  }
 
   String get displayName => '$name ($tag)';
 }
@@ -34,11 +54,39 @@ class FirmwareImageSet {
   final String factoryFilename;
   final String littlefsFilename;
   final int littlefsAddress;
+
+  FirmwareImages extract(Archive archive, {required bool requireLittlefs}) {
+    Uint8List? read(String name, {required bool requiredImage}) {
+      for (final entry in archive) {
+        if (entry.name.toLowerCase() != name.toLowerCase()) continue;
+        final data = entry.content;
+        if (!entry.isFile ||
+            data.isEmpty ||
+            data.length != entry.size ||
+            getCrc32(data) != entry.crc32) {
+          throw FormatException('Damaged firmware file: $name');
+        }
+        return data;
+      }
+      if (requiredImage) {
+        throw FormatException("Firmware ZIP is missing $name.");
+      }
+      return null;
+    }
+
+    return (
+      factory: read(factoryFilename, requiredImage: true)!,
+      littlefs: read(littlefsFilename, requiredImage: requireLittlefs),
+    );
+  }
 }
 
+typedef FirmwareImages = ({Uint8List factory, Uint8List? littlefs});
+
 class FirmwareService {
-  // Cache for release zip data, keyed by tag
-  static final Map<String, Uint8List> _zipCache = {};
+  // Reuse a verified download for other boards. Refreshing the release list
+  // creates new release objects, so a republished tag is checked again.
+  static final _downloads = Expando<Uint8List>('firmware ZIP');
 
   static Future<http.Response> _get(
     Uri url, {
@@ -92,14 +140,18 @@ class FirmwareService {
       final tag = release['tag_name'] as String? ?? '';
       final name = release['name'] as String? ?? tag;
       final publishedAt = release['published_at'] as String? ?? '';
-      // Only include releases that have a zip asset
       final assets = release['assets'] as List<dynamic>? ?? [];
-      final hasZip = assets.any(
-        (a) => (a['name'] as String? ?? '').endsWith('.zip'),
-      );
-      if (hasZip) {
+      final names = assets.map((asset) => asset['name']).toSet();
+      if (names.contains('SmartSpin2kFirmware-$tag.bin.zip')) {
         releases.add(
-          FirmwareRelease(tag: tag, name: name, publishedAt: publishedAt),
+          FirmwareRelease(
+            tag: tag,
+            name: name,
+            publishedAt: publishedAt,
+            hasSigningAssets:
+                names.contains('firmware-manifest.json') ||
+                names.contains('firmware-manifest.sig'),
+          ),
         );
       }
     }
@@ -108,144 +160,66 @@ class FirmwareService {
     return releases;
   }
 
-  /// Download the firmware zip for a specific release tag and extract a file.
-  static Future<Uint8List> extractFileFromReleaseTag(
-    String tag,
-    String filename, {
+  static Future<FirmwareImages> loadReleaseImages(
+    FirmwareRelease release,
+    SmartSpin2kChip chip, {
     void Function(String)? onLog,
+    http.Client? client,
   }) async {
-    if (!_zipCache.containsKey(tag)) {
-      final downloadUrl =
-          'https://github.com/doudar/SmartSpin2k/releases/download/$tag/SmartSpin2kFirmware-$tag.bin.zip';
-      onLog?.call('Downloading release $tag...\n');
-      final response = await _get(Uri.parse(downloadUrl));
-      if (response.statusCode != 200) {
-        throw Exception(
-          'Failed to download release $tag: HTTP ${response.statusCode}',
-        );
-      }
-      _zipCache[tag] = response.bodyBytes;
-      onLog?.call(
-        'Download complete (${(response.bodyBytes.length / 1024).toStringAsFixed(0)} KB)\n',
+    final signed = release.requiresManifest;
+    final bytes =
+        _downloads[release] ??
+        await _downloadRelease(release, client: client, onLog: onLog);
+    final archive = ZipDecoder().decodeBytes(bytes);
+    if (!signed &&
+        archive.any((f) => f.name.toLowerCase().endsWith('.bin.sig'))) {
+      throw const FormatException(
+        'Signed firmware requires a signed release manifest.',
       );
     }
-
-    final archive = ZipDecoder().decodeBytes(_zipCache[tag]!);
-    for (final file in archive) {
-      if (file.name.toLowerCase() == filename.toLowerCase()) {
-        onLog?.call('Extracted $filename from release\n');
-        return Uint8List.fromList(file.content as List<int>);
-      }
-    }
-
-    throw Exception("File '$filename' not found in release $tag");
+    final imageSet = factoryImageSetFor(chip);
+    final images = imageSet.extract(archive, requireLittlefs: !signed);
+    _downloads[release] = bytes;
+    return images;
   }
 
-  /// Get the latest SmartSpin2k firmware release URL from GitHub.
-  static Future<String> getLatestReleaseUrl({
+  static Future<Uint8List> _downloadRelease(
+    FirmwareRelease release, {
+    http.Client? client,
     void Function(String)? onLog,
   }) async {
-    onLog?.call('Fetching latest SmartSpin2k release...');
+    final downloader = client ?? await createFirmwareHttpClient();
+    Future<Uint8List> fetch(String name) async {
+      final uri = Uri.https(
+        'github.com',
+        '/doudar/SmartSpin2k/releases/download/${release.tag}/$name',
+      );
+      final response = await downloader.get(uri);
+      if (response.statusCode != 200) {
+        throw Exception(
+          'Failed to download $name: HTTP ${response.statusCode}',
+        );
+      }
+      return response.bodyBytes;
+    }
 
-    final client = await createFirmwareHttpClient();
     try {
-      final request = http.Request(
-        'GET',
-        Uri.parse('https://github.com/doudar/SmartSpin2k/releases/latest'),
-      );
-      request.followRedirects = false;
-
-      final response = await client.send(request);
-      final location = response.headers['location'];
-      await response.stream.drain();
-
-      String tag;
-      if (location != null && location.contains('/releases/tag/')) {
-        tag = location.split('/releases/tag/').last;
-      } else {
-        final fullResponse = await client.get(
-          Uri.parse('https://github.com/doudar/SmartSpin2k/releases/latest'),
+      FirmwareManifest? manifest;
+      if (release.requiresManifest) {
+        manifest = FirmwareManifest.verify(
+          await fetch('firmware-manifest.json'),
+          await fetch('firmware-manifest.sig'),
+          tag: release.tag,
+          archiveName: release.archiveName,
         );
-        final finalUrl = fullResponse.request?.url.toString() ?? '';
-        if (!finalUrl.contains('/releases/tag/')) {
-          throw Exception('Could not determine latest release tag');
-        }
-        tag = finalUrl.split('/releases/tag/').last;
       }
+      final bytes = await fetch(release.archiveName);
+      manifest?.checkArchive(bytes);
+      if (manifest != null) onLog?.call('Verified the signed firmware ZIP.\n');
 
-      final downloadUrl =
-          'https://github.com/doudar/SmartSpin2k/releases/download/$tag/SmartSpin2kFirmware-$tag.bin.zip';
-
-      final headResponse = await client.head(Uri.parse(downloadUrl));
-      if (headResponse.statusCode == 404) {
-        throw Exception('Firmware zip not found at: $downloadUrl');
-      }
-
-      onLog?.call('Found release: $tag');
-      return downloadUrl;
+      return bytes;
     } finally {
-      client.close();
+      if (client == null) downloader.close();
     }
-  }
-
-  /// Download firmware zip and extract a specific file (uses latest release).
-  static Future<Uint8List> extractFileFromRelease(
-    String filename, {
-    void Function(String)? onLog,
-  }) async {
-    final releaseUrl = await getLatestReleaseUrl(onLog: onLog);
-
-    if (!_zipCache.containsKey('__latest__')) {
-      onLog?.call('Downloading firmware package...');
-      final response = await _get(Uri.parse(releaseUrl));
-      if (response.statusCode != 200) {
-        throw Exception(
-          'Failed to download firmware: HTTP ${response.statusCode}',
-        );
-      }
-      _zipCache['__latest__'] = response.bodyBytes;
-      onLog?.call(
-        'Download complete (${(response.bodyBytes.length / 1024).toStringAsFixed(0)} KB)',
-      );
-    }
-
-    final archive = ZipDecoder().decodeBytes(_zipCache['__latest__']!);
-    for (final file in archive) {
-      if (file.name.toLowerCase() == filename.toLowerCase()) {
-        onLog?.call('Extracted $filename from release');
-        return Uint8List.fromList(file.content as List<int>);
-      }
-    }
-
-    throw Exception("File '$filename' not found in firmware package");
-  }
-
-  /// Download a binary file from a URL.
-  static Future<Uint8List> downloadBinary(
-    String url, {
-    void Function(String)? onLog,
-  }) async {
-    onLog?.call('Downloading: $url');
-    final response = await _get(Uri.parse(url));
-    if (response.statusCode != 200) {
-      throw Exception('Failed to download $url: HTTP ${response.statusCode}');
-    }
-    onLog?.call(
-      'Downloaded ${(response.bodyBytes.length / 1024).toStringAsFixed(0)} KB',
-    );
-    return response.bodyBytes;
-  }
-
-  /// Clear cached data.
-  static void clearCache() {
-    _zipCache.clear();
-  }
-
-  /// Save bytes to a temporary file and return its path.
-  static Future<String> saveTempFile(Uint8List data, String filename) async {
-    final tempDir = await Directory.systemTemp.createTemp('ss2k_');
-    final file = File('${tempDir.path}${Platform.pathSeparator}$filename');
-    await file.writeAsBytes(data);
-    return file.path;
   }
 }
